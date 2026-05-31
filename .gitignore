@@ -1,0 +1,4 @@
+.env
+phishpilot.db
+__pycache__/
+.venv/
