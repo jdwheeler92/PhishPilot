@@ -1,62 +1,72 @@
-\# PhishPilot
+# PhishPilot
 
+PhishPilot is a Discord threat intelligence bot that automatically analyzes domains using VirusTotal and provides security verdicts directly within Discord.
 
+## Features
 
-PhishPilot is a Discord bot that performs threat intelligence lookups on domains using VirusTotal.
+* Automatic URL detection
+* VirusTotal reputation lookups
+* Domain allowlisting
+* SQLite scan history
+* Defanged domain output
+* Cached scan results
+* Historical scan tracking
+* Bot statistics dashboard
 
+## Commands
 
+### Scan a Domain
 
-\## Features
+```text
+!scan example.com
+```
 
+### View Recent Scan History
 
-
-\- Automatic URL detection
-
-\- Domain reputation lookups
-
-\- VirusTotal integration
-
-\- Allowlist management
-
-\- SQLite scan history
-
-\- Defanged domain output
-
-\- Statistics and history commands
-
-
-
-\## Commands
-
-
-
-!scan domain.com
-
-
-
+```text
 !history
+```
 
+### View Bot Statistics
 
-
+```text
 !stats
+```
 
+### Manage Allowlist
 
-
+```text
 !allowlist list
+!allowlist add example.com
+!allowlist remove example.com
+```
 
+## Technologies Used
 
+* Python
+* Discord.py
+* SQLite
+* VirusTotal API
+* Git
+* GitHub
 
-\## Future Features
+## Future Roadmap
 
+* Slash Commands
+* URLScan.io Integration
+* Domain Age Lookups
+* WHOIS Integration
+* Attachment Scanning
+* Case Management System
+* Web Dashboard
+* Cloud Hosting
 
+## Security Notes
 
-\- Slash commands
+API keys and local databases are excluded from source control using `.gitignore`.
 
-\- URLScan integration
+## Author
 
-\- Domain age lookups
+JD Wheeler
 
-\- Attachment scanning
-
-\- Case management
-
+Cybersecurity student focused on threat detection, phishing analysis, incident response, and automation.
