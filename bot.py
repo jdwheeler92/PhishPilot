@@ -4,6 +4,7 @@ import time
 import sqlite3
 import aiohttp
 import discord
+from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -13,7 +14,7 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 VT_API_KEY = os.getenv("VT_API_KEY")
 
 DB_FILE = "phishpilot.db"
-CACHE_TTL_SECONDS = 86400  # 24 hours
+CACHE_TTL_SECONDS = 86400
 URL_REGEX = r"https?://([a-zA-Z0-9.-]+)"
 
 DEFAULT_ALLOWLIST = {
@@ -33,6 +34,11 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 def normalize_domain(domain):
     domain = domain.lower().strip()
+
+    domain = domain.replace("https://", "")
+    domain = domain.replace("http://", "")
+    domain = domain.split("/")[0]
+    domain = domain.split(":")[0]
 
     if domain.startswith("www."):
         domain = domain[4:]
@@ -238,9 +244,7 @@ def get_stats():
 
 
 async def lookup_domain(domain):
-    headers = {
-        "x-apikey": VT_API_KEY
-    }
+    headers = {"x-apikey": VT_API_KEY}
 
     async with aiohttp.ClientSession() as session:
         async with session.get(
@@ -301,11 +305,11 @@ def build_result_embed(domain, stats, verdict, source):
     return embed
 
 
-async def scan_domain(channel, domain, force=False):
+async def scan_domain(destination, domain, force=False):
     domain = normalize_domain(domain)
 
     if is_allowlisted(domain):
-        await channel.send(f"✅ `{defang_domain(domain)}` is allowlisted. No scan needed.")
+        await destination.send(f"✅ `{defang_domain(domain)}` is allowlisted. No scan needed.")
         return
 
     if not force:
@@ -326,22 +330,22 @@ async def scan_domain(channel, domain, force=False):
                 "Database Cache"
             )
 
-            await channel.send(embed=embed)
+            await destination.send(embed=embed)
             return
 
-    await channel.send(f"🔎 Looking up domain reputation for `{defang_domain(domain)}`...")
+    await destination.send(f"🔎 Looking up domain reputation for `{defang_domain(domain)}`...")
 
     result = await lookup_domain(domain)
 
     if "error" in result:
         if result["error"] == "rate_limit":
-            await channel.send("⚠️ VirusTotal rate limit reached. Try again later.")
+            await destination.send("⚠️ VirusTotal rate limit reached. Try again later.")
         elif result["error"] == "bad_api_key":
-            await channel.send("❌ VirusTotal API key issue. Check your `.env` file.")
+            await destination.send("❌ VirusTotal API key issue. Check your `.env` file.")
         elif result["error"] == "not_found":
-            await channel.send(f"⚠️ `{defang_domain(domain)}` was not found in VirusTotal.")
+            await destination.send(f"⚠️ `{defang_domain(domain)}` was not found in VirusTotal.")
         else:
-            await channel.send(f"❌ VirusTotal error: {result['error']}")
+            await destination.send(f"❌ VirusTotal error: {result['error']}")
         return
 
     stats = result["data"]["attributes"]["last_analysis_stats"]
@@ -350,22 +354,68 @@ async def scan_domain(channel, domain, force=False):
     save_scan(domain, stats, verdict, "VirusTotal")
 
     embed = build_result_embed(domain, stats, verdict, "VirusTotal")
-    await channel.send(embed=embed)
+    await destination.send(embed=embed)
+
+
+class AllowlistGroup(app_commands.Group):
+    @app_commands.command(name="list", description="List allowlisted domains.")
+    async def list(self, interaction: discord.Interaction):
+        domains = list_allowlist()
+
+        if not domains:
+            await interaction.response.send_message("Allowlist is empty.")
+            return
+
+        safe_domains = "\n".join([f"- `{defang_domain(domain)}`" for domain in domains])
+
+        await interaction.response.send_message(
+            f"✅ **Allowlisted domains:**\n{safe_domains}"
+        )
+
+    @app_commands.command(name="add", description="Add a domain to the allowlist.")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def add(self, interaction: discord.Interaction, domain: str):
+        domain = normalize_domain(domain)
+        add_allowlist(domain)
+
+        await interaction.response.send_message(
+            f"✅ Added `{defang_domain(domain)}` to the allowlist."
+        )
+
+    @app_commands.command(name="remove", description="Remove a domain from the allowlist.")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def remove(self, interaction: discord.Interaction, domain: str):
+        domain = normalize_domain(domain)
+        removed = remove_allowlist(domain)
+
+        if removed:
+            await interaction.response.send_message(
+                f"✅ Removed `{defang_domain(domain)}` from the allowlist."
+            )
+        else:
+            await interaction.response.send_message(
+                f"⚠️ `{defang_domain(domain)}` was not in the allowlist."
+            )
 
 
 @bot.event
 async def on_ready():
     init_db()
+
+    try:
+        synced = await bot.tree.sync()
+        print(f"Synced {len(synced)} slash command(s).")
+    except Exception as e:
+        print(f"Slash command sync failed: {e}")
+
     print(f"Logged in as {bot.user}")
-    print("PhishPilot upgraded version is running.")
+    print("PhishPilot slash command version is running.")
 
 
 @bot.event
 async def on_message(message):
     if message.author.bot:
         return
-
-    await bot.process_commands(message)
 
     domains = re.findall(URL_REGEX, message.content)
 
@@ -376,67 +426,26 @@ async def on_message(message):
         await scan_domain(message.channel, raw_domain)
 
 
-@bot.command(name="scan")
-async def manual_scan(ctx, url_or_domain: str):
-    domain_match = re.search(URL_REGEX, url_or_domain)
+@bot.tree.command(name="scan", description="Scan a domain or URL using VirusTotal.")
+@app_commands.describe(url_or_domain="The URL or domain to scan.")
+async def slash_scan(interaction: discord.Interaction, url_or_domain: str):
+    await interaction.response.defer()
 
-    if domain_match:
-        domain = domain_match.group(1)
-    else:
-        domain = url_or_domain
+    domain = normalize_domain(url_or_domain)
 
-    await scan_domain(ctx.channel, domain, force=True)
+    class InteractionDestination:
+        async def send(self, content=None, embed=None):
+            await interaction.followup.send(content=content, embed=embed)
 
-
-@bot.command(name="allowlist")
-@commands.has_permissions(manage_guild=True)
-async def allowlist_command(ctx, action: str = None, domain: str = None):
-    if action is None:
-        await ctx.send("Use: `!allowlist list`, `!allowlist add domain.com`, or `!allowlist remove domain.com`")
-        return
-
-    action = action.lower()
-
-    if action == "list":
-        domains = list_allowlist()
-
-        if not domains:
-            await ctx.send("Allowlist is empty.")
-            return
-
-        safe_domains = "\n".join([f"- `{defang_domain(domain)}`" for domain in domains])
-        await ctx.send(f"✅ **Allowlisted domains:**\n{safe_domains}")
-        return
-
-    if domain is None:
-        await ctx.send("Please provide a domain.")
-        return
-
-    domain = normalize_domain(domain)
-
-    if action == "add":
-        add_allowlist(domain)
-        await ctx.send(f"✅ Added `{defang_domain(domain)}` to the allowlist.")
-        return
-
-    if action == "remove":
-        removed = remove_allowlist(domain)
-
-        if removed:
-            await ctx.send(f"✅ Removed `{defang_domain(domain)}` from the allowlist.")
-        else:
-            await ctx.send(f"⚠️ `{defang_domain(domain)}` was not in the allowlist.")
-        return
-
-    await ctx.send("Unknown allowlist action. Use `add`, `remove`, or `list`.")
+    await scan_domain(InteractionDestination(), domain, force=True)
 
 
-@bot.command(name="history")
-async def history_command(ctx):
+@bot.tree.command(name="history", description="Show recent PhishPilot scan history.")
+async def slash_history(interaction: discord.Interaction):
     rows = get_recent_history(5)
 
     if not rows:
-        await ctx.send("No scan history yet.")
+        await interaction.response.send_message("No scan history yet.")
         return
 
     lines = []
@@ -447,11 +456,13 @@ async def history_command(ctx):
             f"`{defang_domain(domain)}` — {verdict} — M:{malicious} S:{suspicious} — {age_minutes} min ago"
         )
 
-    await ctx.send("📚 **Recent PhishPilot scans:**\n" + "\n".join(lines))
+    await interaction.response.send_message(
+        "📚 **Recent PhishPilot scans:**\n" + "\n".join(lines)
+    )
 
 
-@bot.command(name="stats")
-async def stats_command(ctx):
+@bot.tree.command(name="stats", description="Show PhishPilot statistics.")
+async def slash_stats(interaction: discord.Interaction):
     total_scans, unique_domains, allowlist_count, malicious_count = get_stats()
 
     embed = discord.Embed(
@@ -464,35 +475,37 @@ async def stats_command(ctx):
     embed.add_field(name="Allowlisted Domains", value=str(allowlist_count), inline=True)
     embed.add_field(name="Malicious Results", value=str(malicious_count), inline=True)
 
-    await ctx.send(embed=embed)
+    await interaction.response.send_message(embed=embed)
 
 
-@bot.command(name="helpme")
-async def help_command(ctx):
+@bot.tree.command(name="helpme", description="Show PhishPilot help.")
+async def slash_helpme(interaction: discord.Interaction):
     message = """
 **PhishPilot Commands**
 
-`!scan https://example.com`
+`/scan domain.com`
 Force a VirusTotal domain lookup.
 
-`!history`
+`/history`
 Show the 5 most recent scans.
 
-`!stats`
+`/stats`
 Show bot scan statistics.
 
-`!allowlist list`
+`/allowlist list`
 Show allowlisted domains.
 
-`!allowlist add domain.com`
+`/allowlist add domain.com`
 Add a domain to the allowlist. Requires Manage Server.
 
-`!allowlist remove domain.com`
+`/allowlist remove domain.com`
 Remove a domain from the allowlist. Requires Manage Server.
 
 PhishPilot also automatically scans non-allowlisted links posted in chat.
 """
-    await ctx.send(message)
+    await interaction.response.send_message(message)
 
+
+bot.tree.add_command(AllowlistGroup(name="allowlist", description="Manage PhishPilot allowlist."))
 
 bot.run(DISCORD_TOKEN)
